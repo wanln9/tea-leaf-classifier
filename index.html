@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wokwi ESP32 Live Dashboard + Tea Leaf AI</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.7.4/dist/tfjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; }
+    * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,-apple-system,sans-serif; }
+    body { background:var(--bg); color:var(--text); padding:24px; }
+    header { display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; flex-wrap:wrap; gap:12px; }
+    h1 { font-size:1.5rem; }
+    h2 { font-size:1.15rem; margin-bottom:12px; }
+    .status { font-size:0.9rem; margin-top:6px; color:#facc15; font-weight:500; }
+    .status.online { color:#4ade80; }
+    .topic-bar {
+      background:var(--card); border:1px solid var(--border); padding:8px 14px;
+      border-radius:8px; font-size:0.85rem; color:var(--muted);
+    }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; margin-bottom:24px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .label { color:var(--muted); font-size:0.8rem; margin-bottom:8px; text-transform:uppercase; letter-spacing:0.05em; }
+    .value { font-size:2rem; font-weight:700; }
+    .unit { font-size:1rem; color:var(--muted); font-weight:500; }
+    .chart-box, .ai-box {
+      background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:24px;
+    }
+    .ai-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:20px; align-items:start; }
+    .controls { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:14px; align-items:center; }
+    button, .file-btn {
+      background:#0f172a; color:var(--text); border:1px solid var(--border);
+      padding:8px 14px; border-radius:8px; font-size:0.9rem; cursor:pointer;
+    }
+    button:hover, .file-btn:hover { border-color:var(--accent); }
+    button.primary { background:#0284c7; border-color:#0284c7; }
+    input[type="file"] { display:none; }
+    .preview-wrap {
+      position:relative; background:#0b1120; border:1px dashed var(--border);
+      border-radius:10px; min-height:240px; display:flex; align-items:center; justify-content:center; overflow:hidden;
+    }
+    .preview-wrap img, .preview-wrap video { max-width:100%; max-height:320px; display:none; object-fit:contain; }
+    .placeholder { color:var(--muted); font-size:0.9rem; padding:16px; text-align:center; }
+    .pred-top { font-size:1.35rem; font-weight:700; color:#4ade80; margin-bottom:4px; }
+    .pred-sub { color:var(--muted); font-size:0.85rem; margin-bottom:14px; }
+    .bar-row { margin-bottom:10px; }
+    .bar-meta { display:flex; justify-content:space-between; font-size:0.85rem; margin-bottom:4px; }
+    .bar-track { height:8px; background:#0f172a; border-radius:999px; overflow:hidden; }
+    .bar-fill { height:100%; background:var(--accent); width:0%; transition:width 0.2s ease; }
+    .meta-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; font-size:0.85rem; color:var(--muted); margin-top:12px; }
+    .meta-row label { display:flex; align-items:center; gap:6px; }
+    .meta-row input[type="number"] {
+      width:70px; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ESP32 Wokwi Live Monitor</h1>
+      <div class="status" id="statusText">● Connecting to MQTT broker...</div>
+    </div>
+    <div class="topic-bar">Topic: <strong style="color:#38bdf8">agri/wokwi/esp32/demo_101</strong></div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">Soil Moisture (Capacitive)</div>
+      <div class="value" style="color:#38bdf8"><span id="soilMoisture">--</span> <span class="unit">%</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Soil pH (RS485 Modbus)</div>
+      <div class="value" style="color:#c084fc"><span id="soilPH">--</span> <span class="unit">pH</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Soil Temp (DS18B20)</div>
+      <div class="value" style="color:#fb923c"><span id="soilTemp">--</span> <span class="unit">°C</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Air Temp (BME280)</div>
+      <div class="value" style="color:#f87171"><span id="airTemp">--</span> <span class="unit">°C</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Air Humidity (BME280)</div>
+      <div class="value" style="color:#34d399"><span id="airHum">--</span> <span class="unit">%</span></div>
+    </div>
+    <div class="card">
+      <div class="label">Light Intensity (BH1750)</div>
+      <div class="value" style="color:#facc15"><span id="lux">--</span> <span class="unit">lx</span></div>
+    </div>
+  </div>
+
+  <section class="ai-box">
+    <header style="margin-bottom:12px;">
+      <div>
+        <h2>Tea Leaf AI Health Classifier</h2>
+        <div class="status" id="aiStatus">● Loading Teachable Machine model...</div>
+      </div>
+      <div class="meta-row" style="margin-top:0;">
+        <label>Min Confidence (%)
+          <input type="number" id="confThreshold" min="0" max="100" value="65" />
+        </label>
+        <label>
+          <input type="checkbox" id="publishAiMqtt" /> Publish result to MQTT
+        </label>
+      </div>
+    </header>
+
+    <div class="ai-grid">
+      <div>
+        <div class="controls">
+          <label class="file-btn" for="leafUpload">Upload Leaf Photo</label>
+          <input type="file" id="leafUpload" accept="image/*" />
+          <button type="button" class="primary" id="startCamBtn">Start Camera</button>
+          <button type="button" id="stopCamBtn" disabled>Stop Camera</button>
+          <button type="button" id="snapBtn" disabled>Classify Frame</button>
+        </div>
+
+        <div class="preview-wrap">
+          <div class="placeholder" id="previewPlaceholder">Upload a tea leaf image or start the camera to run inference.</div>
+          <img id="previewImg" alt="Uploaded tea leaf preview" />
+          <video id="cameraVideo" autoplay playsinline muted></video>
+        </div>
+      </div>
+
+      <div>
+        <div class="pred-top" id="topPrediction">No prediction yet</div>
+        <div class="pred-sub" id="topMeta">Waiting for model &amp; input</div>
+        <div id="predictionBars"></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="chart-box">
+    <canvas id="telemetryChart" height="100"></canvas>
+  </div>
+
+  <script>
+    const TOPIC = 'agri/wokwi/esp32/demo_101';
+    const AI_TOPIC = TOPIC + '/ai';
+    const MODEL_BASE_URL = './'; // Expects model.json, weights.bin, metadata.json beside index.html
+
+    const statusEl = document.getElementById('statusText');
+    const aiStatusEl = document.getElementById('aiStatus');
+    const barsEl = document.getElementById('predictionBars');
+    const topPredEl = document.getElementById('topPrediction');
+    const topMetaEl = document.getElementById('topMeta');
+
+    // --- Chart.js Setup ---
+    const ctx = document.getElementById('telemetryChart').getContext('2d');
+    const chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          { label: 'Soil Moisture (%)', borderColor: '#38bdf8', data: [], tension: 0.3 },
+          { label: 'Air Temp (°C)', borderColor: '#f87171', data: [], tension: 0.3 },
+          { label: 'Soil Temp (°C)', borderColor: '#fb923c', data: [], tension: 0.3 }
+        ]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { labels: { color: '#f8fafc' } } },
+        scales: {
+          x: { ticks: { color: '#94a3b8' }, grid: { color: '#334155' } },
+          y: { ticks: { color: '#94a3b8' }, grid: { color: '#334155' } }
+        }
+      }
+    });
+
+    function updateUI(data) {
+      document.getElementById('soilMoisture').textContent = Number(data.soilMoisture).toFixed(1);
+      document.getElementById('soilPH').textContent = Number(data.soilPH).toFixed(2);
+      document.getElementById('soilTemp').textContent = Number(data.soilTemp).toFixed(1);
+      document.getElementById('airTemp').textContent = Number(data.airTemp).toFixed(1);
+      document.getElementById('airHum').textContent = Number(data.airHum).toFixed(1);
+      document.getElementById('lux').textContent = Math.round(data.lux);
+
+      const now = new Date().toLocaleTimeString();
+      chart.data.labels.push(now);
+      chart.data.datasets[0].data.push(data.soilMoisture);
+      chart.data.datasets[1].data.push(data.airTemp);
+      chart.data.datasets[2].data.push(data.soilTemp);
+
+      if (chart.data.labels.length > 20) {
+        chart.data.labels.shift();
+        chart.data.datasets.forEach(ds => ds.data.shift());
+      }
+      chart.update();
+    }
+
+    // --- MQTT Setup ---
+    const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+
+    client.on('connect', () => {
+      statusEl.textContent = '● Connected — Waiting for Wokwi telemetry...';
+      statusEl.classList.add('online');
+      client.subscribe(TOPIC);
+    });
+
+    client.on('message', (topic, message) => {
+      if (topic !== TOPIC) return;
+      try {
+        const data = JSON.parse(message.toString());
+        statusEl.textContent = '● Live Data Received (' + new Date().toLocaleTimeString() + ')';
+        updateUI(data);
+      } catch (err) {
+        console.error('Invalid JSON:', err);
+      }
+    });
+
+    client.on('error', () => {
+      statusEl.textContent = '● MQTT Connection Error';
+      statusEl.classList.remove('online');
+    });
+
+    // --- Teachable Machine Setup ---
+    let tmModel = null;
+    let cameraStream = null;
+    let camLoopId = null;
+
+    async function initAIModel() {
+      try {
+        tmModel = await tmImage.load(MODEL_BASE_URL + 'model.json', MODEL_BASE_URL + 'metadata.json');
+        aiStatusEl.textContent = `● AI Ready (${tmModel.getTotalClasses()} classes loaded)`;
+        aiStatusEl.classList.add('online');
+      } catch (err) {
+        console.error('Model load error:', err);
+        aiStatusEl.textContent = '● Failed to load model.json / metadata.json';
+      }
+    }
+
+    function renderPredictions(predictions, sourceName) {
+      const sorted = [...predictions].sort((a, b) => b.probability - a.probability);
+      const best = sorted[0];
+      const thresholdPct = Number(document.getElementById('confThreshold').value) || 0;
+      const bestPct = best.probability * 100;
+      const isUncertain = bestPct < thresholdPct;
+
+      topPredEl.textContent = isUncertain ? 'Uncertain' : best.className;
+      topPredEl.style.color = isUncertain ? '#facc15' : (best.className.toLowerCase().includes('healthy') ? '#4ade80' : '#f87171');
+      topMetaEl.textContent = `Top confidence: ${bestPct.toFixed(1)}% · Source: ${sourceName} · ${new Date().toLocaleTimeString()}`;
+
+      barsEl.innerHTML = sorted.map(p => {
+        const pct = (p.probability * 100).toFixed(1);
+        return `
+          <div class="bar-row">
+            <div class="bar-meta"><span>${p.className}</span><span>${pct}%</span></div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('');
+
+      if (document.getElementById('publishAiMqtt').checked && client.connected) {
+        client.publish(AI_TOPIC, JSON.stringify({
+          label: isUncertain ? 'Uncertain' : best.className,
+          rawLabel: best.className,
+          confidence: Number(best.probability.toFixed(4)),
+          source: sourceName,
+          timestamp: new Date().toISOString()
+        }));
+      }
+    }
+
+    async function predictElement(el, sourceName) {
+      if (!tmModel) return;
+      const predictions = await tmModel.predict(el);
+      renderPredictions(predictions, sourceName);
+    }
+
+    // Upload handling
+    const uploadInput = document.getElementById('leafUpload');
+    const previewImg = document.getElementById('previewImg');
+    const videoEl = document.getElementById('cameraVideo');
+    const placeholderEl = document.getElementById('previewPlaceholder');
+
+    uploadInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      stopCamera();
+      const reader = new FileReader();
+      reader.onload = () => {
+        previewImg.src = reader.result;
+        previewImg.style.display = 'block';
+        videoEl.style.display = 'none';
+        placeholderEl.style.display = 'none';
+        previewImg.onload = () => predictElement(previewImg, 'upload');
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // Camera handling
+    const startCamBtn = document.getElementById('startCamBtn');
+    const stopCamBtn = document.getElementById('stopCamBtn');
+    const snapBtn = document.getElementById('snapBtn');
+
+    async function startCamera() {
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        videoEl.srcObject = cameraStream;
+        videoEl.style.display = 'block';
+        previewImg.style.display = 'none';
+        placeholderEl.style.display = 'none';
+        startCamBtn.disabled = true;
+        stopCamBtn.disabled = false;
+        snapBtn.disabled = false;
+
+        const loop = async () => {
+          if (!cameraStream) return;
+          if (videoEl.readyState >= 2) {
+            await predictElement(videoEl, 'camera');
+          }
+          camLoopId = setTimeout(loop, 800); // throttle inference for battery/CPU
+        };
+        videoEl.onloadedmetadata = () => loop();
+      } catch (err) {
+        console.error('Camera error:', err);
+        aiStatusEl.textContent = '● Camera permission denied or unavailable';
+      }
+    }
+
+    function stopCamera() {
+      if (camLoopId) {
+        clearTimeout(camLoopId);
+        camLoopId = null;
+      }
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(t => t.stop());
+        cameraStream = null;
+      }
+      videoEl.srcObject = null;
+      videoEl.style.display = 'none';
+      startCamBtn.disabled = false;
+      stopCamBtn.disabled = true;
+      snapBtn.disabled = true;
+    }
+
+    startCamBtn.addEventListener('click', startCamera);
+    stopCamBtn.addEventListener('click', stopCamera);
+    snapBtn.addEventListener('click', () => {
+      if (cameraStream && videoEl.readyState >= 2) {
+        predictElement(videoEl, 'snapshot');
+      }
+    });
+
+    initAIModel();
+  </script>
+</body>
+</html>
